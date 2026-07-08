@@ -19,7 +19,8 @@ The goal is a system where you talk to one **brain** that can **read your projec
 - **Isolation per task.** Every worker runs in a `git worktree` on its own `task/<id>` branch under `.data/worktrees/`. The base branch is never touched until an explicit merge.
 - **Persistent sessions.** Each worker's `session_id` is stored, so review rounds continue the **same** conversation (`claude --resume`, `opencode --session`, `codex exec resume`).
 - **Review loop.** Run a test command, diff the branch, then approve/merge, resume with feedback, or abort.
-- **Live consoles.** The native app streams each worker's events in real time (text, tool calls, results, cost). You can inject a message into any console — tagged **HUMAN ACT** — that feeds back to the router.
+- **Live consoles (real PTY).** Click **Live console** to open a *real* terminal running the agent's interactive TUI (`claude`/`opencode`/`codex`) via `node-pty` + `xterm.js`. Native slash-commands (`/mcps`, `/skills`), model menus, and prompts work exactly as in a terminal. Closing the console kills the agent.
+- **Managed worker consoles.** The native app streams each delegated worker's events in real time (text, tool calls, results, cost). You can inject a message into any console — tagged **HUMAN ACT** — that feeds back to the router.
 - **Project isolation (safety).** The brain **reads** your project but **never writes** to it: it runs inside a dedicated brain-worktree whose writes are discarded every turn. The orchestrator refuses to operate on its own directory.
 
 ---
@@ -36,12 +37,13 @@ you  ──▶  ao app (Tauri/React)  ──HTTP+SSE──▶  ao serve (Node, z
                                     review (tests + diff) → merge | resume | abort
 ```
 
-- **`src/`** — the orchestrator core (Node, no runtime deps):
+- **`src/`** — the orchestrator core (Node; small, mostly built-in deps + `node-pty`/`ws` for real terminals):
   - `orchestrator.js` — `runTask` / `delegateOnce` / `resumeTask` / `merge` / `abort` / `review`
   - `providers/{claude,codex,opencode}.js` — one adapter per CLI; uniform `run()` signature
   - `routing.js` — tier→provider map + LLM classifier + `resolveProvider()`
   - `safety.js` — project isolation: `assertSafeProjectDir`, `prepareBrainDir` (brain-worktree)
-  - `serve.mjs` — HTTP+SSE server the app talks to (`/chat`, `/run`, `/classify`, `/events/:id`, `/diff/:id`, `/routing`, …)
+  - `serve.mjs` — HTTP+SSE server + WebSocket the app talks to (`/chat`, `/run`, `/classify`, `/events/:id`, `/diff/:id`, `/routing`, WS `/pty` for real terminals, …)
+  - `pty.js` — spawn a provider's interactive TUI in a real pseudo-terminal (for live consoles)
   - `worktree.js`, `state.js`, `review.js`, `sessions.js`, `paths.js`, `util/`
 - **`app/`** — the native desktop app (Tauri + React + TypeScript + Vite). A thin client over `ao serve`.
 - **`templates/`** — `AGENT_INSTRUCTIONS.md` (worker), `ROUTER_INSTRUCTIONS.md` (brain), `TASK.md`.
@@ -121,8 +123,8 @@ Provider resolution for `run`: `--cli` > `--tier` > `--auto` (brain classifies) 
 | **M4** Tier routing — LLM classifier, `tier→provider` map, override | ✅ done |
 | **P0** Safety — project isolation (brain-worktree), self-dir block, required project dir | ✅ done |
 | **UI** Light theme, multi-console grid, HUMAN ACT injection | ✅ done |
-| **P1** Real PTY consoles — `node-pty` + `xterm.js` over WebSocket (native `/mcps`, `/skills`, model menu) | ⏳ next |
-| **P2** IDE workspace — project picker, file explorer, viewer/editor | planned |
+| **P1** Real PTY consoles — `node-pty` + `xterm.js` over WebSocket (native `/mcps`, `/skills`, model menu) | ✅ done |
+| **P2** IDE workspace — project picker, file explorer, viewer/editor | ⏳ next |
 | **P3** Auto-split brain — decompose a global task → propose subtasks → approve → delegate | planned |
 
 ---

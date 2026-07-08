@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Terminal, Plus, Send, CornerDownLeft, Check, X, FileDiff, Cpu, Bot, Zap, FolderOpen,
+  Terminal, Plus, Send, CornerDownLeft, Check, X, FileDiff, Cpu, Bot, Zap, FolderOpen, MonitorPlay,
 } from "lucide-react";
+import { Terminal as XTerm } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
 import "./App.css";
 
 const API = "http://127.0.0.1:7331";
+const WS = "ws://127.0.0.1:7331";
 
 type Task = {
   id: string; status: string; provider?: string; round?: number; max_rounds?: number;
@@ -13,6 +17,7 @@ type Task = {
 };
 type Ev = { ts?: number; type: string; text?: string; name?: string; status?: string; input?: any; cost?: number; isError?: boolean; round?: number; error?: string };
 type ChatMsg = { role: "user" | "assistant"; text: string; cost?: number; router?: string; streaming?: boolean; error?: boolean };
+type LiveCon = { id: string; provider: string };
 
 const CLIS = ["claude", "opencode", "codex"];
 const PROVIDER_COLOR: Record<string, string> = { claude: "#d97757", opencode: "#10a37f", codex: "#3b82f6" };
@@ -59,6 +64,7 @@ export default function App() {
   const [delegateLast, setDelegateLast] = useState("");
   const [diff, setDiff] = useState<{ id: string; text: string } | null>(null);
   const [err, setErr] = useState<string>("");
+  const [live, setLive] = useState<LiveCon[]>([]);
 
   const chatEnd = useRef<HTMLDivElement>(null);
   const delegateRef = useRef<HTMLTextAreaElement>(null);
@@ -123,6 +129,14 @@ export default function App() {
     const r = await fetch(`${API}/diff/${id}`); const j = await r.json();
     setDiff({ id, text: j.diff ?? `(no diff / ${j.error || "empty"})` });
   }
+
+  function addLive() {
+    if (!repoOk) { setErr("Pick a project directory first — the live console runs there."); return; }
+    setErr("");
+    const provider = worker !== "auto" ? worker : router;
+    setLive((l) => [...l, { id: `live-${Date.now().toString(36)}`, provider }]);
+  }
+  const closeLive = (id: string) => setLive((l) => l.filter((c) => c.id !== id));
 
   const totalCost = tasks.reduce((s, t) => s + (t.spent_usd ?? 0), 0);
   const active = tasks.filter((t) => ["running", "review", "changes_requested"].includes(t.status || "")).length;
@@ -243,6 +257,9 @@ export default function App() {
               <span className="mini">→ {worker}{worker === "auto" ? " (classify)" : ""}</span>
               <span style={{ flex: 1 }} />
               {delegateLast && <button className="btn-send" style={{ background: "var(--surface-2)", color: "var(--ink)", border: "1px solid var(--line)" }} onClick={() => setTaskText(delegateLast.slice(0, 240))}>↥ last reply</button>}
+              <button className="btn-send" style={{ background: "var(--surface-2)", color: "var(--ink)", border: "1px solid var(--line)" }} onClick={addLive} disabled={!repoOk} title="Open a REAL interactive terminal (PTY) on the project">
+                <MonitorPlay size={14} /> Live console
+              </button>
               <button className="btn-primary btn-accent" onClick={runWorker} disabled={!taskText.trim() || !repoOk} style={{ width: "auto" }}>
                 <Plus size={14} /> Run worker
               </button>
@@ -250,15 +267,19 @@ export default function App() {
           </div>
 
           <div className="cons-scroll">
-            {tasks.length === 0 ? (
+            {tasks.length === 0 && live.length === 0 ? (
               <div className="cons-empty">
                 <div className="big"><Terminal /></div>
                 No consoles open yet.<br />
-                Pick a project directory, then delegate a task above — the worker spawns in its own worktree and streams here in real time.<br />
-                Type into any console to step in <span className="kbd">▸ HUMAN ACT</span> feeds back to the router.
+                Pick a project, then <b>Run worker</b> (managed) or <b>Live console</b> (real interactive terminal) above.<br />
+                Live consoles give you the agent's real TUI — native <span className="kbd">/mcps</span>, <span className="kbd">/skills</span>, model menus, everything.<br />
+                Managed workers stream here in real time; type into one to step in <span className="kbd">▸ HUMAN ACT</span>.
               </div>
             ) : (
               <div className="cons-grid">
+                {live.map((lc) => (
+                  <LiveConsole key={lc.id} lc={lc} cwd={repo} onClose={() => closeLive(lc.id)} />
+                ))}
                 {sorted.map((t) => (
                   <ConsoleCard key={t.id} task={t} focused={t.id === selected} onFocus={() => setSelected(t.id)}
                     onDiff={() => openDiff(t.id)} onMerge={() => act(`/merge/${t.id}`)} onAbort={() => act(`/abort/${t.id}`)} />
@@ -280,6 +301,81 @@ export default function App() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function LiveConsole({ lc, cwd, onClose }: { lc: LiveCon; cwd: string; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [status, setStatus] = useState("connecting");
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const term = new XTerm({
+      fontFamily: '"JetBrains Mono", ui-monospace, Menlo, monospace',
+      fontSize: 12, lineHeight: 1.4, cursorBlink: true, convertEol: true,
+      theme: { background: "#0e1116", foreground: "#e6edf3", cursor: "#e5563a", selectionBackground: "#264f78" },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(el);
+    try { fit.fit(); } catch {}
+
+    const url = `${WS}/pty?provider=${encodeURIComponent(lc.provider)}&cwd=${encodeURIComponent(cwd)}`;
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+
+    ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) {
+        term.write(new Uint8Array(e.data));
+      } else {
+        try {
+          const msg = JSON.parse(typeof e.data === "string" ? e.data : "");
+          if (msg.type === "pty_ready") {
+            setStatus("live");
+            try { fit.fit(); } catch {}
+            if (ws.readyState === 1) ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+            term.focus();
+          } else if (msg.type === "error") {
+            setStatus("error");
+            term.write(`\r\n\x1b[31m✗ ${msg.error}\x1b[0m\r\n`);
+          } else if (msg.type === "exit") {
+            setStatus(`exited (code ${msg.code})`);
+          }
+        } catch { /* ignore */ }
+      }
+    };
+    ws.onerror = () => setStatus("error");
+    ws.onclose = () => setStatus((s) => (s === "live" ? "closed" : s));
+
+    term.onData((d) => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: "input", data: d })); });
+
+    const ro = new ResizeObserver(() => {
+      try {
+        fit.fit();
+        if (ws.readyState === 1) ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      } catch { /* ignore */ }
+    });
+    ro.observe(el);
+
+    return () => { ro.disconnect(); try { ws.close(); } catch { /* ignore */ } term.dispose(); };
+  }, [lc.provider, cwd]);
+
+  return (
+    <div className="console live">
+      <div className="con-head">
+        <div className="con-lights"><i /><i /><i /></div>
+        <div className="con-title">
+          <span className="pdot" style={{ background: colorFor(lc.provider) }} />
+          <span className="id">{lc.provider} · live</span>
+        </div>
+        <div className="con-meta">
+          <span className={"tag tag-st " + (status === "live" ? "running" : status === "error" ? "blocked" : "")}>{status}</span>
+          <button title="close" onClick={onClose}><X size={14} /></button>
+        </div>
+      </div>
+      <div className="con-xterm" ref={ref} />
     </div>
   );
 }

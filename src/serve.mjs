@@ -16,6 +16,7 @@ import { createServer } from "node:http";
 import { readFile, stat, appendFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { WebSocketServer } from "ws";
 import * as orch from "./orchestrator.js";
 import * as st from "./state.js";
 import * as sessions from "./sessions.js";
@@ -23,6 +24,7 @@ import * as wt from "./worktree.js";
 import { getProvider } from "./providers/index.js";
 import { classifyTask, resolveProvider, loadTierMap, saveTierMap } from "./routing.js";
 import { prepareBrainDir, assertSafeProjectDir } from "./safety.js";
+import { spawnAgentPty } from "./pty.js";
 import { eventsPath, TEMPLATES_DIR, EVENTS_DIR } from "./paths.js";
 
 async function readRouterInstructions() {
@@ -134,6 +136,54 @@ async function handleChat(req, res) {
     push({ type: "error", error: String(e.message) });
   }
   res.end();
+}
+
+// PTY (real terminal) -------------------------------------------------------
+// A live console = a real interactive agent TUI attached to a pseudo-terminal.
+// Protocol (unambiguous via message type):
+//   client→server : TEXT JSON  {type:"input"|"resize"|"kill", ...}
+//   server→client : PTY output = BINARY frames; control (ready/exit/error) = TEXT JSON
+function handlePty(ws, { provider, cwd, model }) {
+  let safeCwd;
+  try {
+    safeCwd = assertSafeProjectDir(cwd);
+  } catch (e) {
+    ws.send(JSON.stringify({ type: "error", error: String(e.message) }));
+    ws.close();
+    return;
+  }
+  let pty;
+  try {
+    pty = spawnAgentPty({ provider, cwd: safeCwd, model });
+  } catch (e) {
+    ws.send(JSON.stringify({ type: "error", error: `failed to spawn ${provider}: ${e.message}` }));
+    ws.close();
+    return;
+  }
+  ws.send(JSON.stringify({ type: "pty_ready", provider, pid: pty.pid, cwd: safeCwd }));
+
+  // PTY → client (binary frames so terminal escapes pass through untouched)
+  pty.onData((d) => { try { ws.send(Buffer.from(d, "utf8")); } catch {} });
+  pty.onExit(({ exitCode }) => {
+    try { ws.send(JSON.stringify({ type: "exit", code: exitCode })); } catch {}
+    try { ws.close(); } catch {}
+  });
+
+  // client → PTY (always JSON control; raw keystrokes via {type:"input"})
+  ws.on("message", (data) => {
+    let msg;
+    try { msg = JSON.parse(data.toString()); } catch { return; }
+    if (msg.type === "input" && typeof msg.data === "string") pty.write(msg.data);
+    else if (msg.type === "resize" && msg.cols && msg.rows) {
+      try { pty.resize(msg.cols, msg.rows); } catch {}
+    } else if (msg.type === "kill") {
+      try { pty.kill(); } catch {}
+    }
+  });
+
+  // if the browser tab/window closes, tear down the PTY so no agent is orphaned
+  ws.on("close", () => { try { pty.kill(); } catch {} });
+  ws.on("error", () => { try { pty.kill(); } catch {} });
 }
 
 // Router --------------------------------------------------------------------
@@ -266,8 +316,25 @@ export function createAoServer({ port = 7331 } = {}) {
 
     return send(res, 404, { error: `no route ${m} ${path}` });
   });
+
+  // WebSocket for real PTY consoles (/pty?provider=opencode&cwd=<path>&model=<m>)
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    const u = new URL(req.url, "http://localhost");
+    if (u.pathname === "/pty") {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const provider = u.searchParams.get("provider") || "opencode";
+        const cwd = u.searchParams.get("cwd") || "";
+        const model = u.searchParams.get("model") || undefined;
+        handlePty(ws, { provider, cwd, model });
+      });
+    } else {
+      socket.destroy();
+    }
+  });
+
   server.listen(port, "127.0.0.1", () => {
-    console.log(`ao serve on http://127.0.0.1:${port}  (endpoints: /tasks /events/:id /run /classify /routing /diff/:id /resume /merge/:id /abort/:id /chat /sessions /transcript/:id)`);
+    console.log(`ao serve on http://127.0.0.1:${port}  (REST: /tasks /run /classify /routing /diff/:id /chat /events/:id …  ·  WS: /pty?provider=&cwd=)`);
   });
   return server;
 }

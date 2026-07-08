@@ -12,5 +12,12 @@
   "scripts": {
     "selftest": "node cli.mjs selftest --cli claude"
   },
-  "license": "MIT"
+  "pnpm": {
+    "onlyBuiltDependencies": ["node-pty"]
+  },
+  "license": "MIT",
+  "dependencies": {
+    "node-pty": "^1.1.0",
+    "ws": "^8.21.0"
+  }
 }
