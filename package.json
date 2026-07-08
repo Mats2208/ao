@@ -1,0 +1,16 @@
+{
+  "name": "agent-orchestrator",
+  "version": "0.1.0",
+  "description": "Repo-agnostic orchestrator that delegates real tasks to external CLI agents (claude/codex/opencode), tracks persistent sessions, reviews work, and merges.",
+  "type": "module",
+  "bin": {
+    "ao": "./cli.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "selftest": "node cli.mjs selftest --cli claude"
+  },
+  "license": "MIT"
+}

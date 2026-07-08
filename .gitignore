@@ -1,0 +1,34 @@
+# --- dependencies ---
+node_modules/
+**/node_modules/
+
+# --- runtime data (orchestrator state, worktrees, brain dirs, events, sandbox) ---
+.data/
+
+# --- build output ---
+dist/
+**/dist/
+app/src-tauri/target/
+
+# --- logs / temp ---
+*.log
+*.tmp
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.sw?
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# --- env / secrets ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
